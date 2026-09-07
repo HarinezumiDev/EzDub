@@ -1,0 +1,304 @@
+@import "tailwindcss";
+
+/*
+  EzDub design tokens — the single source of truth for every color in the app.
+  Never reference default Tailwind palette names (blue-500, gray-700, ...) in JSX.
+*/
+:root {
+  /* Native form controls (select popup, scrollbars, date pickers) render dark —
+     without this, the OS paints a white popup behind the Detect modal's select. */
+  color-scheme: dark;
+
+  --bg-base:        #0f0f10; /* window background */
+  --bg-surface:     #18181b; /* panels, sidebar */
+  --bg-elevated:    #222226; /* cards, clip items, inputs */
+  --bg-hover:       #2a2a2f; /* hover state for any clickable item */
+
+  --border:         #2e2e35; /* all borders, 1px */
+  --border-focus:   #5a5aff; /* focused input outline */
+
+  --accent:         #5a5aff; /* primary action: Record button active state, selected clip */
+  --accent-dim:     #3a3a99; /* accent hover */
+  --destructive:    #e05252; /* delete actions only */
+
+  --text-primary:   #f0f0f2; /* main text */
+  --text-secondary: #8a8a9a; /* labels, timestamps, secondary info */
+  --text-disabled:  #4a4a55; /* disabled state */
+
+  --waveform-original: #4a9eff; /* original voice waveform color */
+  --waveform-recorded: #5aff8a; /* user-recorded waveform color */
+  --waveform-bg:       #18181b; /* waveform container background */
+
+  /* Status colors given by the spec text (autosave dot, clip status dots) */
+  --ok:   #5aff8a;
+  --warn: #ffaa33;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow: hidden; /* desktop-app feel: the app manages its own scrolling */
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  caret-color: var(--accent);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-disabled);
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 1px solid var(--border-focus);
+}
+
+/* Keyboard focus ring for every interactive element (spec token --border-focus) */
+:where(button, [role="button"], [role="option"], [role="slider"]):focus-visible {
+  outline: 1px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+/* Subtle state-change feedback on all buttons (color-only, 120ms) */
+button {
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease,
+    opacity 120ms ease,
+    filter 120ms ease;
+}
+button:active:not(:disabled) {
+  filter: brightness(1.15);
+}
+
+/* Subtle entrance animations (CSS only) */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.fade-in {
+  animation: fade-in 120ms ease-out;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.toast-in {
+  animation: toast-in 150ms ease-out;
+}
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+.modal-in {
+  animation: modal-in 140ms ease-out;
+}
+
+/* Playhead cap — small triangle marking the top of the playhead line */
+.playhead-cap {
+  position: absolute;
+  top: 0;
+  left: -3.5px;
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 6px solid var(--text-primary);
+}
+
+/* Keyboard key chip (shortcut help overlay) */
+.kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: center;
+}
+
+::selection {
+  background: var(--accent-dim);
+  color: var(--text-primary);
+}
+
+/* Thin custom scrollbars for the scrollable lists / timeline */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-hover) transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: var(--bg-hover);
+  border-radius: 4px;
+}
+.scroll-thin::-webkit-scrollbar-thumb:hover {
+  background: var(--text-disabled);
+}
+.scroll-thin::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Simple spinner — the only loading animation allowed by the spec */
+.spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--text-secondary);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Record button pulse while recording (CSS only, per spec) */
+@keyframes record-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.7;
+  }
+}
+.recording-pulse {
+  animation: record-pulse 1.2s ease-in-out infinite;
+}
+
+/* Pre-roll countdown pop — each new 3 / 2 / 1 number scales in briefly */
+@keyframes preroll-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Reveal-on-mount for inline elements that don't need the modal/scale treatment */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.rise-in {
+  animation: rise-in 160ms ease-out;
+}
+
+/*
+  Subtle pulse on the Save button when the project has unsaved changes (round-10
+  addition). The border-color breathes between --warn and a dimmer orange so the
+  pulse is gentle, not distracting. Pairs with the orange "Unsaved" dot in the
+  autosave indicator.
+*/
+@keyframes dirty-pulse {
+  0%,
+  100% {
+    border-color: var(--warn);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 40%, transparent);
+  }
+  50% {
+    border-color: color-mix(in srgb, var(--warn) 65%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 18%, transparent);
+  }
+}
+.dirty-pulse {
+  animation: dirty-pulse 1.8s ease-in-out infinite;
+}
+
+/*
+  Toast elevation (round-10 addition): a soft shadow lifts the toast above the
+  bottom-right stack so it reads as a foreground notification, not a status line.
+  Box-shadow uses rgba black so it stays consistent across dark surfaces.
+*/
+.toast-elevated {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+/* recompile trigger */
+
+/*
+  Respect the OS "reduce motion" setting (accessibility): entrance animations and
+  pulses collapse to their end state; loading/activity is still conveyed by text
+  ("Separating audio tracks...", "Exporting...").
+*/
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
