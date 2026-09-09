@@ -29,4 +29,4 @@ nix develop
 I made this software by testing GLM-5.3. After few prompts I downloaded the project and continued working on it by myself. I only fixed few thing and added few QoL features. EzDub became pretty comfortable tool for fun-dubbing different scenes so I decided to publish it here. Feel free to use it.
 
 ## LICENSE
-Project is published under GPL License (check LICENSE.txt)
+Project is published under GPL (check LICENSE.txt)
