@@ -6,7 +6,7 @@ _Software for making fun dubs_
 ## Installation
 1. **Download the repo and enter project directory:**
 ```bash
-git clone https://HarinezumiDev/EzDub && cd EzDub/
+git clone https://github.com/HarinezumiDev/EzDub && cd EzDub/
 ```
 2. **Build the project:**
 ```bash
