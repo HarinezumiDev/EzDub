@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { clampClipRange, useStore, type DetectedSegment } from "@/store/useStore"
+import { firstFreeTrack, MAX_TRACKS, useStore, type DetectedSegment } from "@/store/useStore"
 
 function fmt(seconds: number): string {
   const s = Math.max(0, seconds)
@@ -41,7 +41,24 @@ export function DetectClipsModal() {
 
   const duration = Math.max(videoDuration, 0.001)
   const visible: DetectedSegment[] = segments.filter((seg) => seg.end - seg.start >= minLength)
-  const blocked = visible.filter((seg) => clampClipRange(clips, null, seg.start, seg.end) === null)
+  // Auto-placement preview: overlaps land on free tracks, like createDetectedClips does.
+  const laneOf = new Map<DetectedSegment, number | null>()
+  const working: { start: number; end: number; track: number }[] = clips.map((c) => ({
+    start: c.startTime,
+    end: c.endTime,
+    track: c.track ?? 0,
+  }))
+  for (const seg of [...visible].sort((a, b) => a.start - b.start)) {
+    const lane = firstFreeTrack(
+      working.map((w, i) => ({ id: `w${i}`, track: w.track, startTime: w.start, endTime: w.end })),
+      null,
+      seg.start,
+      seg.end
+    )
+    laneOf.set(seg, lane)
+    if (lane !== null) working.push({ start: seg.start, end: seg.end, track: lane })
+  }
+  const blocked = visible.filter((seg) => laneOf.get(seg) === null)
   const blockedSet = new Set(blocked)
   const creatable = visible.length - blocked.length
 
@@ -69,7 +86,7 @@ export function DetectClipsModal() {
           <p className="text-[13px] text-[var(--text-primary)]">
             {segments.length === 0
               ? "No speech segments were found in the vocals track."
-              : `${segments.length} speech segment${segments.length === 1 ? "" : "s"} found in the vocals track.`}
+              : `${segments.length} speech segment${segments.length === 1 ? "" : "s"} found in the vocals track — overlaps go to free tracks.`}
           </p>
 
           {}
@@ -91,19 +108,19 @@ export function DetectClipsModal() {
                 title={`Existing: ${clip.label}`}
               />
             ))}
-            {visible.map((seg, i) => (
-              <div
-                key={i}
-                className="absolute top-[3px] bottom-[3px] rounded-[2px]"
-                style={{
-                  left: `${(seg.start / duration) * 100}%`,
-                  width: `${Math.max(((seg.end - seg.start) / duration) * 100, 0.4)}%`,
-                  background: blockedSet.has(seg) ? "var(--text-disabled)" : "var(--accent)",
-                  opacity: blockedSet.has(seg) ? 0.4 : 0.45,
-                }}
-                title={`Detected: ${fmt(seg.start)} – ${fmt(seg.end)}`}
-              />
-            ))}
+                {visible.map((seg, i) => (
+                <div
+                  key={i}
+                  className="absolute top-[3px] bottom-[3px] rounded-[2px]"
+                  style={{
+                    left: `${(seg.start / duration) * 100}%`,
+                    width: `${Math.max(((seg.end - seg.start) / duration) * 100, 0.4)}%`,
+                    background: blockedSet.has(seg) ? "var(--text-disabled)" : "var(--accent)",
+                    opacity: blockedSet.has(seg) ? 0.4 : 0.45,
+                  }}
+                  title={`Detected: ${fmt(seg.start)} – ${fmt(seg.end)}${laneOf.get(seg) !== null ? ` → track ${(laneOf.get(seg) ?? 0) + 1}` : ""}`}
+                />
+              ))}
           </div>
 
           {segments.length > 0 && (
@@ -177,6 +194,11 @@ export function DetectClipsModal() {
                           <span className="text-[13px] text-[var(--text-primary)] tabular-nums truncate">
                             {fmt(seg.start)} – {fmt(seg.end)}
                           </span>
+                          {laneOf.get(seg) !== null && (laneOf.get(seg) ?? 0) > 0 && (
+                            <span className="shrink-0 text-[10px] px-1 rounded border border-[var(--border)] text-[var(--text-secondary)] tabular-nums">
+                              T{(laneOf.get(seg) ?? 0) + 1}
+                            </span>
+                          )}
                         </span>
                         <span className="flex items-center gap-2 shrink-0">
                           {isBlocked && (
@@ -199,7 +221,7 @@ export function DetectClipsModal() {
 
               {blocked.length > 0 && (
                 <p className="text-[12px] text-[var(--text-secondary)]">
-                  {blocked.length} of {visible.length} overlap existing clips and will be skipped.
+                  {blocked.length} of {visible.length} overlap on all {MAX_TRACKS} tracks and will be skipped.
                 </p>
               )}
             </>

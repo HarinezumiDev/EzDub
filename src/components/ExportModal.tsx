@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import { useStore } from "@/store/useStore"
 import { sanitizeProjectName } from "@/utils/scriptExport"
 import { getExportCapabilities, type ExportCapabilities } from "@/utils/projectStore"
+import { DEFAULT_MUSIC_GAIN, DEFAULT_VOICE_GAIN, MAX_MIX_GAIN } from "@/utils/ipc"
 
 export function ExportModal() {
   const exportModalOpen = useStore((s) => s.exportModalOpen)
@@ -14,6 +15,11 @@ export function ExportModal() {
   const hasOriginal = useStore((s) => !!s.originalBuffer)
   const runExport = useStore((s) => s.runExport)
   const exportScript = useStore((s) => s.exportScript)
+  const voiceGain = useStore((s) => s.voiceGain)
+  const musicGain = useStore((s) => s.musicGain)
+  const setVoiceGain = useStore((s) => s.setVoiceGain)
+  const setMusicGain = useStore((s) => s.setMusicGain)
+  const resetMixGains = useStore((s) => s.resetMixGains)
 
   const [filename, setFilename] = useState<string | null>(null)
 
@@ -154,6 +160,59 @@ export function ExportModal() {
               always works.
             </p>
           )}
+
+          <div className="mt-1 flex flex-col gap-2 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[12px] text-[var(--text-secondary)]">Mix levels</span>
+              <span className="flex-1" />
+              {(voiceGain !== DEFAULT_VOICE_GAIN || musicGain !== DEFAULT_MUSIC_GAIN) && (
+                <button
+                  type="button"
+                  className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  title="Reset both levels to 100%"
+                  onClick={resetMixGains}
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            {(
+              [
+                {
+                  label: "Recorded voice",
+                  value: voiceGain,
+                  set: setVoiceGain,
+                  hint: "Your takes in the mix",
+                },
+                {
+                  label: "Music & background",
+                  value: musicGain,
+                  set: setMusicGain,
+                  hint: "Separated accompaniment in the mix",
+                },
+              ]
+            ).map((row) => (
+              <label key={row.label} className="flex items-center gap-2 select-none" title={row.hint}>
+                <span className="w-[130px] shrink-0 text-[12px] text-[var(--text-primary)]">{row.label}</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={MAX_MIX_GAIN}
+                  step={0.05}
+                  value={row.value}
+                  onChange={(e) => row.set(Number(e.target.value))}
+                  className="flex-1 accent-[var(--accent)]"
+                  aria-label={`${row.label} level`}
+                />
+                <span className="w-[48px] shrink-0 text-right text-[12px] tabular-nums text-[var(--text-secondary)]">
+                  {Math.round(row.value * 100)}%
+                </span>
+              </label>
+            ))}
+            <p className="text-[11px] text-[var(--text-disabled)]">
+              Applies to monitoring too — what you hear is what gets exported.
+            </p>
+          </div>
 
           {missingClips > 0 && hasOriginal && (
             <label className="mt-1 flex cursor-pointer items-center gap-2 select-none">

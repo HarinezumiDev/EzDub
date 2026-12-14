@@ -140,11 +140,11 @@ export default function WaveformEditor() {
           {}
           <div
             ref={playheadRef}
-            className="absolute top-0 left-0 z-20 pointer-events-none"
+            className="absolute top-0 bottom-0 left-0 z-20 pointer-events-none"
             style={{ opacity: 0.9 }}
             aria-hidden
           >
-            <div className="h-[184px] w-px" style={{ background: "var(--text-primary)" }} />
+            <div className="h-full w-px" style={{ background: "var(--text-primary)" }} />
             <div className="playhead-cap" />
             {}
             <div

@@ -1,20 +1,27 @@
 "use client"
 
 import { useRef, useState } from "react"
-import { useStore, type Clip } from "@/store/useStore"
+import { laneTracks, useStore, type Clip } from "@/store/useStore"
 import { seekTo } from "@/utils/playback"
 import { formatTime } from "@/utils/formatTime"
+
+const LANE_H = 32
 
 export default function ClipStrip({ pxPerSec, duration }: { pxPerSec: number; duration: number }) {
   const clips = useStore((s) => s.project.clips)
   const characters = useStore((s) => s.project.characters)
   const selectedClipId = useStore((s) => s.selectedClipId)
+  const selectedClipIds = useStore((s) => s.selectedClipIds)
+  const activeTrack = useStore((s) => s.activeTrack)
   const selectClip = useStore((s) => s.selectClip)
+  const toggleClipSelected = useStore((s) => s.toggleClipSelected)
   const createClip = useStore((s) => s.createClip)
   const updateClip = useStore((s) => s.updateClip)
 
   const stripRef = useRef<HTMLDivElement>(null)
-  const [ghost, setGhost] = useState<{ x0: number; x1: number } | null>(null)
+  const [ghost, setGhost] = useState<{ x0: number; x1: number; lane: number } | null>(null)
+
+  const lanes = laneTracks(clips, activeTrack)
 
   const charColor = (id: string | null) =>
     characters.find((c) => c.id === id)?.color ?? "var(--text-disabled)"
@@ -28,22 +35,25 @@ export default function ClipStrip({ pxPerSec, duration }: { pxPerSec: number; du
 
   const onStripPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || pxPerSec <= 0) return
-    if (e.target !== stripRef.current) return
+    const laneEl = (e.target as HTMLElement).closest?.("[data-lane]")
+    if (!laneEl && e.target !== stripRef.current) return
     e.stopPropagation()
     const el = stripRef.current
     if (!el) return
     el.setPointerCapture(e.pointerId)
     const anchorT = xToTime(e.clientX)
+    const lane = laneEl ? Number((laneEl as HTMLElement).dataset.lane ?? activeTrack) : activeTrack
+    const laneClips = clips.filter((c) => (c.track ?? 0) === lane)
 
     const gapStart = Math.max(
       0,
-      ...clips.filter((c) => c.endTime <= anchorT + 0.001).map((c) => c.endTime)
+      ...laneClips.filter((c) => c.endTime <= anchorT + 0.001).map((c) => c.endTime)
     )
     const gapEnd = Math.min(
       duration,
-      ...clips.filter((c) => c.startTime >= anchorT - 0.001).map((c) => c.startTime)
+      ...laneClips.filter((c) => c.startTime >= anchorT - 0.001).map((c) => c.startTime)
     )
-    setGhost({ x0: anchorT * pxPerSec, x1: anchorT * pxPerSec })
+    setGhost({ x0: anchorT * pxPerSec, x1: anchorT * pxPerSec, lane })
     const onMove = (ev: PointerEvent) => {
       const t = Math.max(gapStart, Math.min(xToTime(ev.clientX), gapEnd))
       setGhost((g) => (g ? { ...g, x1: t * pxPerSec } : g))
@@ -56,7 +66,7 @@ export default function ClipStrip({ pxPerSec, duration }: { pxPerSec: number; du
       const start = Math.min(anchorT, t)
       const end = Math.max(anchorT, t)
       if (end - start >= 0.05) {
-        createClip(start, end)
+        createClip(start, end, lane)
         seekTo(start)
       }
     }
@@ -70,7 +80,8 @@ export default function ClipStrip({ pxPerSec, duration }: { pxPerSec: number; du
     selectClip(clip.id)
     const target = e.currentTarget as HTMLElement
     target.setPointerCapture(e.pointerId)
-    const others = clips.filter((c) => c.id !== clip.id)
+    const lane = clip.track ?? 0
+    const others = clips.filter((c) => c.id !== clip.id && (c.track ?? 0) === lane)
     const leftBound = Math.max(0, ...others.map((c) => (c.endTime <= clip.endTime - 0.05 ? c.endTime : 0)))
     const rightBound = Math.min(
       duration,
@@ -99,14 +110,36 @@ export default function ClipStrip({ pxPerSec, duration }: { pxPerSec: number; du
   return (
     <div
       ref={stripRef}
-      className="relative h-8 bg-[var(--bg-surface)] cursor-crosshair overflow-hidden border-y border-[var(--border)]"
+      className="relative bg-[var(--bg-surface)] cursor-crosshair overflow-hidden border-y border-[var(--border)]"
+      style={{ height: lanes.length * LANE_H }}
       onPointerDown={onStripPointerDown}
       onClick={(e) => e.stopPropagation()}
       role="listbox"
-      aria-label="Clip strip — drag to create clips"
+      aria-label="Clip strip — drag on a lane to create clips"
     >
+      {lanes.map((lane) => (
+        <div
+          key={lane}
+          data-lane={lane}
+          className="absolute left-0 right-0 border-b border-[var(--border)]"
+          style={{
+            top: lane * LANE_H,
+            height: LANE_H,
+            background: lane === activeTrack ? "color-mix(in srgb, var(--accent) 7%, transparent)" : undefined,
+          }}
+          aria-hidden
+        >
+          <span className="absolute left-1 top-1/2 -translate-y-1/2 text-[9px] tabular-nums pointer-events-none select-none"
+            style={{ color: lane === activeTrack ? "var(--accent)" : "var(--text-disabled)" }}
+          >
+            T{lane + 1}
+          </span>
+        </div>
+      ))}
       {clips.map((clip) => {
-        const isCurrent = clip.id === selectedClipId
+        const lane = Math.min(clip.track ?? 0, lanes.length - 1)
+        const isCurrent = clip.id === selectedClipId || selectedClipIds.includes(clip.id)
+        const isPrimary = clip.id === selectedClipId
         const width = Math.max((clip.endTime - clip.startTime) * pxPerSec, 2)
 
         const showLabel = width >= 48
@@ -115,21 +148,26 @@ export default function ClipStrip({ pxPerSec, duration }: { pxPerSec: number; du
             key={clip.id}
             role="option"
             aria-selected={isCurrent}
-            className="absolute top-[2px] bottom-[2px] rounded-[3px] cursor-pointer transition-[filter] duration-100 hover:brightness-110 overflow-hidden"
+            className="absolute rounded-[3px] cursor-pointer transition-[filter] duration-100 hover:brightness-110 overflow-hidden"
             style={{
+              top: lane * LANE_H + 2,
+              height: LANE_H - 4,
               left: clip.startTime * pxPerSec,
               width,
               background: charColor(clip.characterId),
               opacity: isCurrent ? 1 : 0.6,
-              borderTop: isCurrent ? "2px solid #ffffff" : "2px solid transparent",
+              borderTop: isPrimary ? "2px solid #ffffff" : isCurrent ? "2px solid var(--accent)" : "2px solid transparent",
             }}
-            title={`${clip.label} · ${formatTime(clip.startTime)} – ${formatTime(clip.endTime)}${
+            title={`T${lane + 1} · ${clip.label} · ${formatTime(clip.startTime)} – ${formatTime(clip.endTime)}${
               clip.status !== "empty" ? " · take ready" : ""
             }`}
             onPointerDown={(e) => {
               e.stopPropagation()
-              selectClip(clip.id)
-              seekTo(clip.startTime)
+              if (e.ctrlKey || e.metaKey) toggleClipSelected(clip.id)
+              else {
+                selectClip(clip.id)
+                seekTo(clip.startTime)
+              }
             }}
           >
             <div
@@ -171,8 +209,10 @@ export default function ClipStrip({ pxPerSec, duration }: { pxPerSec: number; du
       {}
       {ghost && (
         <div
-          className="absolute top-[2px] bottom-[2px] rounded-[3px] pointer-events-none z-10"
+          className="absolute rounded-[3px] pointer-events-none z-10"
           style={{
+            top: ghost.lane * LANE_H + 2,
+            height: LANE_H - 4,
             left: Math.min(ghost.x0, ghost.x1),
             width: Math.abs(ghost.x1 - ghost.x0),
             background: "rgba(90,90,255,0.25)",

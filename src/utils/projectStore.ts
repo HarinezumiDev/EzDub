@@ -110,6 +110,8 @@ export interface HostMp4ExportArgs {
   newVoice: Blob
   accomp?: Blob | null
   video?: Blob | null
+  voiceWeight?: number
+  musicWeight?: number
 }
 
 export async function exportHostMp4(args: HostMp4ExportArgs): Promise<Blob> {
@@ -119,6 +121,8 @@ export async function exportHostMp4(args: HostMp4ExportArgs): Promise<Blob> {
   form.set("newVoice", args.newVoice, "new_voice.wav")
   if (args.accomp) form.set("accomp", args.accomp, "accomp.wav")
   if (args.video) form.set("video", args.video, "video.mp4")
+  if (args.voiceWeight !== undefined) form.set("voiceWeight", String(args.voiceWeight))
+  if (args.musicWeight !== undefined) form.set("musicWeight", String(args.musicWeight))
   const res = await fetch("/api/export", { method: "POST", body: form })
   if (!res.ok) {
     let message = `Export failed (${res.status})`

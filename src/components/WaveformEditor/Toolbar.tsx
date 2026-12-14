@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { PREROLL_OPTIONS, useStore, ZOOM_STEPS, type SnapValue } from "@/store/useStore"
+import { MAX_TRACKS, PREROLL_OPTIONS, useStore, ZOOM_STEPS, type SnapValue } from "@/store/useStore"
 import { media, restartAudioIfPlaying } from "@/utils/playback"
 
 const SNAP_OPTIONS: { value: SnapValue; label: string }[] = [
@@ -33,6 +33,13 @@ export default function Toolbar({ onFitSelection }: { onFitSelection: () => void
   const undo = useStore((s) => s.undo)
   const redo = useStore((s) => s.redo)
   const openDetect = useStore((s) => s.openDetect)
+  const setTranscribeOpen = useStore((s) => s.setTranscribeOpen)
+  const createClipAtPlayhead = useStore((s) => s.createClipAtPlayhead)
+  const activeTrack = useStore((s) => s.activeTrack)
+  const setActiveTrack = useStore((s) => s.setActiveTrack)
+  const trackCount = useStore((s) =>
+    Math.min(Math.max(s.activeTrack, ...s.project.clips.map((c) => c.track ?? 0), 0) + 1, MAX_TRACKS)
+  )
   const hasMedia = useStore((s) => s.vocalsBuffer !== null)
   const selectedClip = useStore((s) =>
     s.selectedClipId ? s.project.clips.find((c) => c.id === s.selectedClipId) : undefined
@@ -45,6 +52,28 @@ export default function Toolbar({ onFitSelection }: { onFitSelection: () => void
 
   const [snapOpen, setSnapOpen] = useState(false)
   const snapRef = useRef<HTMLDivElement>(null)
+  const [trackOpen, setTrackOpen] = useState(false)
+  const trackRef = useRef<HTMLDivElement>(null)
+  const trackBtnRef = useRef<HTMLButtonElement>(null)
+  // Fixed-position menu anchor: the toolbar is a horizontal scroll container,
+  // so an absolute dropdown would be clipped — position against the viewport.
+  const [trackMenuPos, setTrackMenuPos] = useState<{ x: number; y: number; minW: number } | null>(null)
+
+  const closeTrackMenu = () => {
+    setTrackOpen(false)
+    setTrackMenuPos(null)
+  }
+
+  const toggleTrackMenu = () => {
+    if (trackOpen) {
+      closeTrackMenu()
+      return
+    }
+    const rect = trackBtnRef.current?.getBoundingClientRect()
+    if (!rect) return
+    setTrackMenuPos({ x: Math.max(8, Math.min(rect.left, window.innerWidth - 150)), y: rect.bottom + 4, minW: rect.width })
+    setTrackOpen(true)
+  }
 
   const [prerollOpen, setPrerollOpen] = useState(false)
   const prerollRef = useRef<HTMLDivElement>(null)
@@ -52,26 +81,37 @@ export default function Toolbar({ onFitSelection }: { onFitSelection: () => void
   const setPrerollSeconds = useStore((s) => s.setPrerollSeconds)
 
   useEffect(() => {
-    if (!snapOpen && !prerollOpen) return
+    if (!snapOpen && !prerollOpen && !trackOpen) return
     const close = (e: MouseEvent) => {
       if (snapOpen && snapRef.current && !snapRef.current.contains(e.target as Node)) setSnapOpen(false)
       if (prerollOpen && prerollRef.current && !prerollRef.current.contains(e.target as Node)) {
         setPrerollOpen(false)
+      }
+      if (trackOpen && trackRef.current && !trackRef.current.contains(e.target as Node)) {
+        closeTrackMenu()
       }
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setSnapOpen(false)
         setPrerollOpen(false)
+        closeTrackMenu()
       }
+    }
+    const onScrollResize = () => {
+      if (trackOpen) closeTrackMenu()
     }
     window.addEventListener("mousedown", close)
     window.addEventListener("keydown", onKey)
+    window.addEventListener("scroll", onScrollResize, true)
+    window.addEventListener("resize", onScrollResize)
     return () => {
       window.removeEventListener("mousedown", close)
       window.removeEventListener("keydown", onKey)
+      window.removeEventListener("scroll", onScrollResize, true)
+      window.removeEventListener("resize", onScrollResize)
     }
-  }, [snapOpen, prerollOpen])
+  }, [snapOpen, prerollOpen, trackOpen])
 
   const zoomIndex = ZOOM_STEPS.indexOf(zoom as (typeof ZOOM_STEPS)[number])
   const snapLabel = snap === "off" ? "Off" : snap === 0.25 ? "¼s" : snap === 0.5 ? "½s" : "1s"
@@ -269,10 +309,84 @@ export default function Toolbar({ onFitSelection }: { onFitSelection: () => void
         className="h-7 px-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
         disabled={!hasMedia}
         style={!hasMedia ? { color: "var(--text-disabled)" } : undefined}
+        title="Create a 2s clip at the playhead — resize it on the clip strip (K)"
+        onClick={() => createClipAtPlayhead()}
+      >
+        ＋ Create Clip
+      </button>
+
+      {}
+      <div ref={trackRef}>
+        <button
+          ref={trackBtnRef}
+          className="h-7 px-2 rounded-md bg-[var(--bg-elevated)] border border-[var(--border)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-1"
+          disabled={!hasMedia}
+          style={!hasMedia ? { color: "var(--text-disabled)" } : undefined}
+          onClick={toggleTrackMenu}
+          aria-haspopup="menu"
+          aria-expanded={trackOpen}
+          title="Target track for new clips — clips on different tracks may overlap and layer"
+        >
+          Track {activeTrack + 1} ▾
+        </button>
+        {trackOpen && trackMenuPos && (
+          <div
+            className="fixed z-[80] min-w-[130px] bg-[var(--bg-elevated)] border border-[var(--border)] rounded-md p-1 shadow-lg"
+            style={{ left: trackMenuPos.x, top: trackMenuPos.y, minWidth: Math.max(130, trackMenuPos.minW) }}
+            role="menu"
+            aria-label="Target track"
+          >
+            {Array.from({ length: trackCount }, (_, i) => (
+              <button
+                key={i}
+                role="menuitemradio"
+                aria-checked={activeTrack === i}
+                className="w-full flex items-center justify-between px-2 py-1.5 rounded text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                onClick={() => {
+                  setActiveTrack(i)
+                  closeTrackMenu()
+                }}
+              >
+                <span>Track {i + 1}</span>
+                {activeTrack === i && <span style={{ color: "var(--accent)" }}>✓</span>}
+              </button>
+            ))}
+            {trackCount < MAX_TRACKS && (
+              <button
+                role="menuitem"
+                className="w-full text-left px-2 py-1.5 rounded text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                onClick={() => {
+                  setActiveTrack(trackCount)
+                  closeTrackMenu()
+                }}
+              >
+                ＋ New track
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {}
+      <button
+        className="h-7 px-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        disabled={!hasMedia}
+        style={!hasMedia ? { color: "var(--text-disabled)" } : undefined}
         title="Scan the vocals track for speech and create clips from every line"
         onClick={() => openDetect()}
       >
         Detect Clips
+      </button>
+
+      {}
+      <button
+        className="h-7 px-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        disabled={!hasMedia}
+        style={!hasMedia ? { color: "var(--text-disabled)" } : undefined}
+        title="Transcribe the vocals locally (whisper) — speakers become characters, lines become subtitles"
+        onClick={() => setTranscribeOpen(true)}
+      >
+        Auto Subs
       </button>
 
       {}

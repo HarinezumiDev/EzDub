@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useStore, type Clip } from "@/store/useStore"
+import { MAX_TRACKS, useStore, type Clip } from "@/store/useStore"
 import { formatTime } from "@/utils/formatTime"
 import { seekTo } from "@/utils/playback"
 
@@ -22,8 +22,14 @@ export function ClipList() {
   const clips = useStore((s) => s.project.clips)
   const characters = useStore((s) => s.project.characters)
   const selectedClipId = useStore((s) => s.selectedClipId)
+  const selectedClipIds = useStore((s) => s.selectedClipIds)
   const characterFilter = useStore((s) => s.characterFilter)
   const selectClip = useStore((s) => s.selectClip)
+  const toggleClipSelected = useStore((s) => s.toggleClipSelected)
+  const selectAllClips = useStore((s) => s.selectAllClips)
+  const clearClipSelection = useStore((s) => s.clearClipSelection)
+  const deleteSelectedClips = useStore((s) => s.deleteSelectedClips)
+  const moveClipsToTrack = useStore((s) => s.moveClipsToTrack)
   const updateClip = useStore((s) => s.updateClip)
   const deleteClip = useStore((s) => s.deleteClip)
   const takeBuffers = useStore((s) => s.takeBuffers)
@@ -50,6 +56,7 @@ export function ClipList() {
 
   const [menu, setMenu] = useState<ContextMenuState | null>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [confirmingBulkDelete, setConfirmingBulkDelete] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
 
   const [scriptOpen, setScriptOpen] = useState(false)
@@ -71,6 +78,41 @@ export function ClipList() {
   )
   const totalVisible = visibleClips.length
   const allRecorded = totalVisible > 0 && recordedCount === totalVisible
+  const selectedSet = useMemo(() => new Set(selectedClipIds), [selectedClipIds])
+  const selectedVisible = visibleClips.filter((c) => selectedSet.has(c.id)).length
+  const allVisibleSelected = totalVisible > 0 && selectedVisible === totalVisible
+
+  const onRowClick = (e: React.MouseEvent, clip: Clip) => {
+    if (e.ctrlKey || e.metaKey) {
+      toggleClipSelected(clip.id)
+      return
+    }
+    if (e.shiftKey && selectedClipId) {
+      const order = visibleClips.map((c) => c.id)
+      const a = order.indexOf(selectedClipId)
+      const b = order.indexOf(clip.id)
+      if (a !== -1 && b !== -1) {
+        const [from, to] = a < b ? [a, b] : [b, a]
+        const range = order.slice(from, to + 1)
+        const missing = range.some((id) => !selectedSet.has(id))
+        if (missing) {
+          const merged = Array.from(new Set([...selectedClipIds, ...range]))
+          useStore.setState({
+            selectedClipIds: merged,
+            selectedClipId: clip.id,
+          })
+        } else {
+          for (const id of range) {
+            if (id !== selectedClipId) toggleClipSelected(id)
+          }
+        }
+        seekTo(clip.startTime)
+        return
+      }
+    }
+    selectClip(clip.id)
+    seekTo(clip.startTime)
+  }
 
   const closeMenu = useCallback(() => {
     setMenu(null)
@@ -151,10 +193,11 @@ export function ClipList() {
 
   const mergeBlockerFor = useCallback(
     (clip: Clip): string | null => {
+      const lane = clip.track ?? 0
       const next = clips
-        .filter((c) => c.id !== clip.id && c.startTime >= clip.endTime - 0.001)
+        .filter((c) => c.id !== clip.id && (c.track ?? 0) === lane && c.startTime >= clip.endTime - 0.001)
         .sort((a, b) => a.startTime - b.startTime)[0]
-      if (!next) return "No clip after this one"
+      if (!next) return "No clip after this one on the same track"
       if ((clip.characterId ?? null) !== (next.characterId ?? null)) return "Next clip belongs to another character"
       return null
     },
@@ -270,6 +313,56 @@ export function ClipList() {
         </div>
       )}
 
+      {}
+      {totalVisible > 0 && (
+        <div className="mx-2 mb-1 flex items-center gap-2 px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border)]">
+          <input
+            type="checkbox"
+            checked={allVisibleSelected}
+            onChange={() => (allVisibleSelected ? clearClipSelection() : selectAllClips())}
+            aria-label={allVisibleSelected ? "Deselect all clips" : "Select all clips"}
+            title={allVisibleSelected ? "Deselect all clips" : "Select all clips (Ctrl+A)"}
+            className="w-3.5 h-3.5 accent-[var(--accent)] cursor-pointer"
+          />
+          <span className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+            {selectedVisible > 0 ? `${selectedVisible}/${totalVisible} selected` : "Select all"}
+          </span>
+          <span className="flex-1" />
+          {selectedVisible > 0 && !confirmingBulkDelete && (
+            <button
+              type="button"
+              className="text-[11px] px-2 py-0.5 rounded text-[var(--destructive)] hover:bg-[var(--bg-hover)]"
+              title={`Delete ${selectedVisible} selected clip${selectedVisible === 1 ? "" : "s"} (Del)`}
+              onClick={() => setConfirmingBulkDelete(true)}
+            >
+              Delete ({selectedVisible})
+            </button>
+          )}
+          {confirmingBulkDelete && (
+            <span className="flex items-center gap-1 text-[11px]">
+              <span className="text-[var(--text-primary)]">Delete {selectedVisible}?</span>
+              <button
+                type="button"
+                className="px-1.5 py-0.5 rounded bg-[var(--destructive)] text-white"
+                onClick={() => {
+                  deleteSelectedClips()
+                  setConfirmingBulkDelete(false)
+                }}
+              >
+                Yes
+              </button>
+              <button
+                type="button"
+                className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                onClick={() => setConfirmingBulkDelete(false)}
+              >
+                No
+              </button>
+            </span>
+          )}
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 overflow-y-auto scroll-thin pb-2">
         {clips.length === 0 ? (
           <p className="py-8 text-center text-[13px] text-[var(--text-disabled)]">
@@ -282,6 +375,7 @@ export function ClipList() {
         ) : (
           visibleClips.map((clip, index) => {
             const selected = selectedClipId === clip.id
+            const multiSelected = selectedSet.has(clip.id)
             const editing = editingId === clip.id
             const editingNote = editingNoteId === clip.id
             const assignedColor = clip.characterId ? colorById.get(clip.characterId) : undefined
@@ -296,11 +390,7 @@ export function ClipList() {
               <div
                 key={clip.id}
                 draggable={!editing && !editingNote}
-                onClick={() => {
-
-                  selectClip(clip.id)
-                  seekTo(clip.startTime)
-                }}
+                onClick={(e) => onRowClick(e, clip)}
                 onDragStart={(e) => {
                   e.dataTransfer.setData("text/plain", clip.id)
                   e.dataTransfer.effectAllowed = "move"
@@ -312,10 +402,28 @@ export function ClipList() {
                 className={`relative ${tall ? "h-[64px]" : "h-[52px]"} my-1 mx-2 flex items-center gap-2 px-2 rounded-md cursor-pointer transition-colors duration-100 ${
                   selected ? "bg-[var(--bg-hover)]" : "bg-[var(--bg-elevated)] hover:brightness-110"
                 }`}
-                style={{ borderLeft: `3px solid ${leftBorderColor}` }}
+                style={{
+                  borderLeft: `3px solid ${leftBorderColor}`,
+                  ...(multiSelected && !selected ? { outline: "1px solid var(--accent)", outlineOffset: "-1px" } : null),
+                }}
               >
+                <input
+                  type="checkbox"
+                  checked={multiSelected}
+                  onChange={() => toggleClipSelected(clip.id)}
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label={`Select ${clip.label}`}
+                  title="Multi-select (Ctrl+click also works)"
+                  className="w-3.5 h-3.5 shrink-0 accent-[var(--accent)] cursor-pointer"
+                />
                 <span className="w-5 shrink-0 text-[11px] text-[var(--text-secondary)] tabular-nums">
                   {String(index + 1).padStart(2, "0")}
+                </span>
+                <span
+                  className="shrink-0 px-1 rounded text-[10px] tabular-nums border border-[var(--border)] text-[var(--text-secondary)]"
+                  title={`Track ${(clip.track ?? 0) + 1} — clips on different tracks may overlap`}
+                >
+                  T{(clip.track ?? 0) + 1}
                 </span>
 
                 {}
@@ -532,6 +640,50 @@ export function ClipList() {
                       M
                     </kbd>
                   </button>
+                )
+              })()}
+              {}
+              {(() => {
+                const menuClip = clips.find((c) => c.id === menu.clipId)
+                const inSelection = menuClip && selectedSet.has(menuClip.id) && selectedVisible > 1
+                const moveIds = inSelection
+                  ? selectedClipIds
+                  : menuClip
+                    ? [menuClip.id]
+                    : []
+                const maxUsed = clips.reduce((m, c) => Math.max(m, c.track ?? 0), 0)
+                const lanes = Array.from(
+                  { length: Math.min(maxUsed + 2, MAX_TRACKS) },
+                  (_, i) => i
+                )
+                return (
+                  <div>
+                    <p className="px-2 pt-1 text-[11px] uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                      Move to track{inSelection ? ` (${moveIds.length} selected)` : ""}
+                    </p>
+                    <div className="flex flex-wrap gap-1 px-2 py-1.5">
+                      {lanes.map((lane) => (
+                        <button
+                          key={lane}
+                          type="button"
+                          disabled={(menuClip?.track ?? 0) === lane && !inSelection}
+                          className="px-2 py-0.5 rounded text-[12px] border border-[var(--border)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                          style={
+                            (menuClip?.track ?? 0) === lane
+                              ? { color: "var(--accent)", borderColor: "var(--accent)" }
+                              : { color: "var(--text-primary)" }
+                          }
+                          title={`Move to track ${lane + 1}`}
+                          onClick={() => {
+                            moveClipsToTrack(moveIds, lane)
+                            closeMenu()
+                          }}
+                        >
+                          T{lane + 1}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 )
               })()}
               <div className="my-1 h-px bg-[var(--border)]" aria-hidden />

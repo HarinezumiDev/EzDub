@@ -26,6 +26,12 @@ const SHORTCUT_SECTIONS: ShortcutSection[] = [
     rows: [
       { keys: ["←"], label: "Previous clip" },
       { keys: ["→"], label: "Next clip" },
+      { keys: ["K"], label: "Create a clip at the playhead" },
+      { keys: ["T1–T8"], label: "Tracks — clips on different tracks overlap and layer" },
+      { keys: ["Ctrl", "Click"], label: "Toggle clip in multi-selection" },
+      { keys: ["Shift", "Click"], label: "Select a range of clips" },
+      { keys: ["Ctrl", "A"], label: "Select all clips" },
+      { keys: ["Del"], label: "Delete selected clips (undo with Ctrl+Z)" },
       { keys: ["E"], label: "Edit the selected clip's script (teleprompter)" },
       { keys: ["S"], label: "Split the selected clip at the playhead" },
       { keys: ["M"], label: "Merge the selected clip with the next one" },

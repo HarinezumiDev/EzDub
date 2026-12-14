@@ -18,6 +18,17 @@ export interface EzdubSettings {
   separationQuality?: SeparationQuality
   separationEngine?: SeparationEngine
   separationDevice?: SeparationDevice
+  voiceGain?: number
+  musicGain?: number
+}
+
+export const DEFAULT_VOICE_GAIN = 1
+export const DEFAULT_MUSIC_GAIN = 1
+export const MAX_MIX_GAIN = 3
+
+export function clampMixGain(v: number): number {
+  if (!Number.isFinite(v)) return 1
+  return Math.min(MAX_MIX_GAIN, Math.max(0, v))
 }
 
 export function loadSettings(): Partial<EzdubSettings> {
@@ -99,6 +110,8 @@ export interface CompileOptions {
   keepOriginalVocals?: boolean
   originalBuffer?: AudioBuffer | null
   vocalsBuffer?: AudioBuffer | null
+  voiceGain?: number
+  musicGain?: number
 }
 
 export function collectMixTakes(
@@ -107,6 +120,7 @@ export function collectMixTakes(
   keepOriginalVocals: boolean,
   originalBuffer: AudioBuffer | null,
   vocalsBuffer: AudioBuffer | null = null,
+  voiceGain = 1,
 ): MixTake[] {
   const takes: MixTake[] = clips
     .filter((c) => takeBuffers[c.id] && c.status !== "empty")
@@ -120,9 +134,10 @@ export function collectMixTakes(
         buffer: buf,
         startAt: c.startTime + c.takeOffset / 1000,
         speed: c.takeSpeed,
-        gain: c.takeNormalized
-          ? vocalMatchedGain(buf, vocalsBuffer ?? originalBuffer, c) || normalizationGain(buf)
-          : 1.6,
+        gain:
+          (c.takeNormalized
+            ? vocalMatchedGain(buf, vocalsBuffer ?? originalBuffer, c) || normalizationGain(buf)
+            : 1.6) * voiceGain,
         bufferOffset: trimStart,
         duration: trimDur,
       }
@@ -154,13 +169,15 @@ export async function newVoiceWav(opts: {
   keepOriginalVocals: boolean
   originalBuffer: AudioBuffer | null
   vocalsBuffer?: AudioBuffer | null
+  voiceGain?: number
 }): Promise<Blob> {
   const takes = collectMixTakes(
     opts.clips,
     opts.takeBuffers,
     opts.keepOriginalVocals,
     opts.originalBuffer,
-    opts.vocalsBuffer ?? null
+    opts.vocalsBuffer ?? null,
+    opts.voiceGain ?? 1
   )
   const rendered = await renderDubMix(null, takes, opts.duration)
   return encodeWav(rendered)
@@ -183,9 +200,10 @@ export async function compileExport(opts: CompileOptions): Promise<void> {
     opts.takeBuffers,
     opts.keepOriginalVocals ?? false,
     opts.originalBuffer ?? null,
-    opts.vocalsBuffer ?? null
+    opts.vocalsBuffer ?? null,
+    opts.voiceGain ?? 1
   )
-  const mixed = await renderDubMix(opts.accompaniment, takes, opts.duration)
+  const mixed = await renderDubMix(opts.accompaniment, takes, opts.duration, opts.musicGain ?? 1)
   const wav = encodeWav(mixed)
   downloadBlob(wav, opts.filename || "dubbed.wav")
 }

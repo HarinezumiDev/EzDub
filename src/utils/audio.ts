@@ -155,7 +155,8 @@ export interface MixTake {
 export async function renderDubMix(
   accompaniment: AudioBuffer | null,
   takes: MixTake[],
-  duration: number
+  duration: number,
+  musicGain = 1
 ): Promise<AudioBuffer> {
   const sr = accompaniment?.sampleRate ?? 48000
   const frames = Math.max(1, Math.ceil((duration + 0.25) * sr))
@@ -164,7 +165,10 @@ export async function renderDubMix(
   if (accompaniment) {
     const accompSrc = ctx.createBufferSource()
     accompSrc.buffer = accompaniment
-    accompSrc.connect(ctx.destination)
+    const accompGain = ctx.createGain()
+    accompGain.gain.value = musicGain
+    accompSrc.connect(accompGain)
+    accompGain.connect(ctx.destination)
     accompSrc.start(0)
   }
 

@@ -99,7 +99,10 @@ export function scheduleAudio(fromTime: number): void {
   if (fromTime < s.accompBuffer.duration) {
     const accomp = ctx.createBufferSource()
     accomp.buffer = s.accompBuffer
-    accomp.connect(ctx.destination)
+    const ag = ctx.createGain()
+    ag.gain.value = s.musicGain
+    accomp.connect(ag)
+    ag.connect(ctx.destination)
     accomp.start(now, fromTime)
     sources.push(accomp)
   }
@@ -108,9 +111,14 @@ export function scheduleAudio(fromTime: number): void {
   // not the previous take — recording is parallel with playback.
   if (s.recording || s.prerollActive) return
 
-  const clip = s.project.clips.find((c) => c.id === s.selectedClipId)
-  const take = clip && clip.status !== "empty" ? s.takeBuffers[clip.id] : undefined
-  if (clip && take) {
+  // Multitrack mix: every recorded take plays on the timeline, so overlapping
+  // clips on different tracks layer over each other (same as the export mix).
+  const playable = s.project.clips.filter(
+    (c) => c.status !== "empty" && s.takeBuffers[c.id]
+  )
+  for (const clip of playable) {
+    const take = s.takeBuffers[clip.id]
+    if (!take) continue
     const rate = clip.takeSpeed
 
     const trimStart = Math.max(0, Math.min(clip.takeTrimStart, take.duration))
@@ -126,7 +134,8 @@ export function scheduleAudio(fromTime: number): void {
         src.buffer = take
         src.playbackRate.value = rate
         const g = ctx.createGain()
-        g.gain.value = clip.takeNormalized ? vocalMatchedGain(take, s.vocalsBuffer, clip) : 1.6
+        g.gain.value =
+          (clip.takeNormalized ? vocalMatchedGain(take, s.vocalsBuffer, clip) : 1.6) * s.voiceGain
         src.connect(g)
         g.connect(ctx.destination)
         if (fromTime <= takeStart) {

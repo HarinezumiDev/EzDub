@@ -99,6 +99,8 @@
           _missing=()
           python -c "import demucs" 2>/dev/null || _missing+=(demucs)
           python -c "from audio_separator.separator import Separator" 2>/dev/null || _missing+=("audio-separator[cpu]")
+          python -c "import faster_whisper" 2>/dev/null || _missing+=(faster-whisper)
+          python -c "import sherpa_onnx" 2>/dev/null || _missing+=(sherpa-onnx)
           if [ ''${#_missing[@]} -gt 0 ]; then
             echo "EzDub: installing missing Python packages: ''${_missing[*]}"
             if pip install "''${_missing[@]}"; then
@@ -119,6 +121,9 @@
           python -c "from audio_separator.separator import Separator" 2>/dev/null \
             && echo "  Maximum tier (Kim Mel-Band Roformer + BS-Roformer): ready" \
             || echo "  Maximum tier (audio-separator): MISSING — re-enter this shell to repair"
+          python -c "import faster_whisper, sherpa_onnx" 2>/dev/null \
+            && echo "  Auto-subs (whisper + voiceprints): ready" \
+            || echo "  Auto-subs (faster-whisper/sherpa-onnx): MISSING — re-enter this shell to repair"
           echo "Start the app with: bun install && bun run dev"
           if command -v nvidia-smi >/dev/null 2>&1; then
             echo -n "GPU check: "

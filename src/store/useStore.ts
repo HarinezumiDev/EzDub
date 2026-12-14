@@ -14,8 +14,11 @@ import {
   fetchJobStatus,
 } from "@/utils/hostSeparation"
 import {
+  clampMixGain,
   clearSavedProjectFile,
   compileExport,
+  DEFAULT_MUSIC_GAIN,
+  DEFAULT_VOICE_GAIN,
   downloadBlob,
   importVideoMedia,
   loadProjectFile,
@@ -35,6 +38,11 @@ import {
   type HostProjectSummary,
 } from "@/utils/projectStore"
 import { applyPreamp, decodeBlob, encodeWav, findZeroCrossing } from "@/utils/audio"
+import type {
+  TranscribeCapabilities,
+  TranscribeOptions,
+  TranscribeResult,
+} from "@/lib/transcribe/types"
 import { detectSpeechSegments, type SpeechSegment } from "@/utils/vad"
 import { takeRecorder } from "@/utils/recorder"
 import { media, playTake, restartAudioIfPlaying, scheduleAudio, seekTo, stopAudio, stopTake } from "@/utils/playback"
@@ -62,10 +70,13 @@ export interface Character {
   color: string
 }
 
+export const MAX_TRACKS = 8
+
 export interface Clip {
   id: string
   label: string
   characterId: string | null
+  track: number
   startTime: number
   endTime: number
   takePath: string | null
@@ -191,11 +202,12 @@ export function clampClipRange(
   clips: Clip[],
   excludeId: string | null,
   start: number,
-  end: number
+  end: number,
+  track = 0
 ): { start: number; end: number } | null {
   let s = Math.max(0, start)
   let e = end
-  const others = clips.filter((c) => c.id !== excludeId)
+  const others = clips.filter((c) => c.id !== excludeId && (c.track ?? 0) === track)
   for (let pass = 0; pass < 4; pass++) {
     let changed = false
     for (const c of others) {
@@ -210,6 +222,32 @@ export function clampClipRange(
   }
   if (e - s < 0.05) return null
   return { start: s, end: e }
+}
+
+/** Smallest track (0..MAX_TRACKS-1) where [start,end) overlaps nothing. */
+export function firstFreeTrack(
+  clips: Pick<Clip, "id" | "track" | "startTime" | "endTime">[],
+  excludeId: string | null,
+  start: number,
+  end: number
+): number | null {
+  for (let t = 0; t < MAX_TRACKS; t++) {
+    const blocked = clips.some(
+      (c) =>
+        c.id !== excludeId &&
+        (c.track ?? 0) === t &&
+        end > c.startTime + 0.001 &&
+        start < c.endTime - 0.001
+    )
+    if (!blocked) return t
+  }
+  return null
+}
+
+/** All track indices worth rendering: every used one + the active target. */
+export function laneTracks(clips: Clip[], activeTrack: number): number[] {
+  const max = Math.max(activeTrack, ...clips.map((c) => c.track ?? 0), 0)
+  return Array.from({ length: Math.min(max + 1, MAX_TRACKS) }, (_, i) => i)
 }
 
 async function persistSessionMedia(
@@ -238,6 +276,7 @@ let hostMediaUploaded = { video: false, original: false, vocals: false, accomp: 
 const hostSyncedTakeIds = new Set<string>()
 let hostSaveChain: Promise<void> = Promise.resolve()
 let hostSavePending = 0
+let transcribeAbort: AbortController | null = null
 let activeProjectCreatedAt: number | null = null
 let hostSaveErrorNotified = false
 
@@ -302,6 +341,7 @@ interface EzdubState {
   takeBuffers: Record<string, AudioBuffer>
 
   selectedClipId: string | null
+  selectedClipIds: string[]
   characterFilter: string
   zoom: number
   snap: SnapValue
@@ -329,6 +369,12 @@ interface EzdubState {
   separationEngine: SeparationEngine | null
   separationDevice: SeparationDevice | null
 
+  voiceGain: number
+  musicGain: number
+  setVoiceGain(v: number): void
+  setMusicGain(v: number): void
+  resetMixGains(): void
+
   scriptDialogOpen: boolean
   restoring: boolean
   savedSession: SavedSessionInfo | null
@@ -355,10 +401,21 @@ interface EzdubState {
 
   setProjectName(name: string): void
   selectClip(id: string | null): void
+  toggleClipSelected(id: string): void
+  selectAllClips(): void
+  clearClipSelection(): void
+  deleteClips(ids: string[]): void
+  deleteSelectedClips(): void
   setCharacterFilter(id: string): void
   addCharacter(name: string, color: string): void
+  deleteCharacter(id: string): void
+  deleteAllCharacters(): void
   assignCharacter(clipId: string, characterId: string | null): void
-  createClip(start: number, end: number): void
+  createClip(start: number, end: number, track?: number): void
+  createClipAtPlayhead(): void
+  activeTrack: number
+  setActiveTrack(n: number): void
+  moveClipsToTrack(ids: string[], track: number): void
   updateClip(id: string, patch: Partial<Clip>): void
   deleteClip(id: string): void
   nudgeTake(direction: -1 | 1): void
@@ -386,6 +443,23 @@ interface EzdubState {
   openDetect(): void
   setDetectOpen(open: boolean): void
   createDetectedClips(segments: DetectedSegment[], assignTo: string | null): void
+  transcribeOpen: boolean
+  transcribeCaps: TranscribeCapabilities | null
+  transcribeBusy: boolean
+  transcribeProgress: number | null
+  transcribeStage: string | null
+  transcribeResult: TranscribeResult | null
+  transcribeError: string | null
+  setTranscribeOpen(open: boolean): void
+  fetchTranscribeCaps(): Promise<void>
+  startTranscription(options: TranscribeOptions): Promise<void>
+  cancelTranscription(): void
+  clearTranscribeResult(): void
+  applyTranscription(input: {
+    mode: "create" | "fill"
+    speakerCharacter: Record<string, string>
+    speakerNames: Record<string, string>
+  }): void
   setExportModalOpen(open: boolean): void
   pushToast(kind: "error" | "info", message: string): void
   dismissToast(id: string): void
@@ -459,6 +533,8 @@ export const useStore = create<EzdubState>()((set, get) => ({
   accompBuffer: null,
   takeBuffers: {},
   selectedClipId: null,
+  selectedClipIds: [],
+  activeTrack: 0,
   characterFilter: "all",
   zoom: 1,
   snap: 0.5,
@@ -479,6 +555,8 @@ export const useStore = create<EzdubState>()((set, get) => ({
   separationQuality: "fast",
   separationEngine: null,
   separationDevice: null,
+  voiceGain: DEFAULT_VOICE_GAIN,
+  musicGain: DEFAULT_MUSIC_GAIN,
   scriptDialogOpen: false,
   restoring: false,
   savedSession: null,
@@ -486,6 +564,13 @@ export const useStore = create<EzdubState>()((set, get) => ({
   helpOpen: false,
   detectOpen: false,
   detectedSegments: null,
+  transcribeOpen: false,
+  transcribeCaps: null,
+  transcribeBusy: false,
+  transcribeProgress: null,
+  transcribeStage: null,
+  transcribeResult: null,
+  transcribeError: null,
   statsOpen: false,
   trimDialogOpen: false,
   zcSnap: false,
@@ -514,7 +599,71 @@ export const useStore = create<EzdubState>()((set, get) => ({
     set((s) => ({ project: { ...s.project, name: name.trim() }, dirty: true }))
   },
 
-  selectClip: (id) => set({ selectedClipId: id }),
+  selectClip: (id) => set({ selectedClipId: id, selectedClipIds: id ? [id] : [] }),
+
+  toggleClipSelected: (id) => {
+    const s = get()
+    const has = s.selectedClipIds.includes(id)
+    const next = has ? s.selectedClipIds.filter((x) => x !== id) : [...s.selectedClipIds, id]
+    set({
+      selectedClipIds: next,
+      selectedClipId: next.length === 0 ? null : next.includes(s.selectedClipId ?? "") ? s.selectedClipId : next[next.length - 1],
+    })
+  },
+
+  selectAllClips: () => {
+    const s = get()
+    const visible = s.project.clips.filter(
+      (c) => s.characterFilter === "all" || c.characterId === s.characterFilter
+    )
+    const ids = visible.map((c) => c.id)
+    set({
+      selectedClipIds: ids,
+      selectedClipId: ids.length === 0 ? null : (s.selectedClipId && ids.includes(s.selectedClipId) ? s.selectedClipId : ids[0]),
+    })
+  },
+
+  clearClipSelection: () => set({ selectedClipId: null, selectedClipIds: [] }),
+
+  deleteClips: (ids) => {
+    const s = get()
+    const set_ids = new Set(ids)
+    const doomed = s.project.clips.filter((c) => set_ids.has(c.id))
+    if (doomed.length === 0) return
+    for (const clip of doomed) {
+      if (clip.takePath) {
+        try {
+          URL.revokeObjectURL(clip.takePath)
+        } catch {}
+      }
+      void idbDeleteTake(clip.id).catch(() => {})
+    }
+    pushHistory(null)
+    const nextBuffers = { ...s.takeBuffers }
+    for (const clip of doomed) delete nextBuffers[clip.id]
+    const remaining = s.project.clips.filter((c) => !set_ids.has(c.id))
+    const nextSelected = s.selectedClipIds.filter((id) => !set_ids.has(id))
+    set({
+      project: { ...s.project, clips: remaining },
+      selectedClipIds: nextSelected,
+      selectedClipId:
+        s.selectedClipId && !set_ids.has(s.selectedClipId)
+          ? s.selectedClipId
+          : (nextSelected.length > 0 ? nextSelected[nextSelected.length - 1] : null),
+      takeBuffers: nextBuffers,
+      dirty: true,
+    })
+    get().pushToast("info", `Deleted ${doomed.length} clip${doomed.length === 1 ? "" : "s"}.`)
+  },
+
+  deleteSelectedClips: () => {
+    const s = get()
+    if (s.selectedClipIds.length === 0) {
+      get().pushToast("info", "Nothing selected — Ctrl+click clips to multi-select.")
+      return
+    }
+    get().deleteClips(s.selectedClipIds)
+  },
 
   setCharacterFilter: (id) => set({ characterFilter: id }),
 
@@ -530,6 +679,48 @@ export const useStore = create<EzdubState>()((set, get) => ({
     }))
   },
 
+  deleteCharacter: (id) => {
+    const s = get()
+    const char = s.project.characters.find((c) => c.id === id)
+    if (!char) return
+    pushHistory(null)
+    const affected = s.project.clips.filter((c) => c.characterId === id).length
+    set((st) => ({
+      project: {
+        ...st.project,
+        characters: st.project.characters.filter((c) => c.id !== id),
+        clips: st.project.clips.map((c) => (c.characterId === id ? { ...c, characterId: null } : c)),
+      },
+      characterFilter: st.characterFilter === id ? "all" : st.characterFilter,
+      dirty: true,
+    }))
+    get().pushToast(
+      "info",
+      affected > 0
+        ? `Deleted “${char.name}” — ${affected} clip${affected === 1 ? "" : "s"} unassigned.`
+        : `Deleted “${char.name}”.`
+    )
+  },
+
+  deleteAllCharacters: () => {
+    const s = get()
+    if (s.project.characters.length === 0) {
+      get().pushToast("info", "No characters to delete.")
+      return
+    }
+    pushHistory(null)
+    set((st) => ({
+      project: {
+        ...st.project,
+        characters: [],
+        clips: st.project.clips.map((c) => ({ ...c, characterId: null })),
+      },
+      characterFilter: "all",
+      dirty: true,
+    }))
+    get().pushToast("info", `Deleted all characters (${s.project.characters.length}) — clips unassigned.`)
+  },
+
   assignCharacter: (clipId, characterId) => {
     pushHistory(null)
     set((s) => ({
@@ -541,15 +732,16 @@ export const useStore = create<EzdubState>()((set, get) => ({
     }))
   },
 
-  createClip: (start, end) => {
+  createClip: (start, end, track) => {
     const s = get()
     const rawStart = Math.max(0, Math.min(start, end))
     const rawEnd = Math.max(start, end)
     if (rawEnd - rawStart < 0.05) return
+    const lane = Math.max(0, Math.min(track ?? s.activeTrack, MAX_TRACKS - 1))
 
-    const range = clampClipRange(s.project.clips, null, rawStart, rawEnd)
+    const range = clampClipRange(s.project.clips, null, rawStart, rawEnd, lane)
     if (!range) {
-      get().pushToast("info", "Clips cannot overlap — drop the new clip in an empty region.")
+      get().pushToast("info", `Track ${lane + 1} is occupied here — pick another track or an empty region.`)
       return
     }
     pushHistory(null)
@@ -561,6 +753,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
       label: `Clip ${String(n).padStart(2, "0")}`,
 
       characterId: s.characterFilter !== "all" ? s.characterFilter : null,
+      track: lane,
       startTime,
       endTime,
       takePath: null,
@@ -576,8 +769,67 @@ export const useStore = create<EzdubState>()((set, get) => ({
     set({
       project: { ...s.project, clips: [...s.project.clips, clip] },
       selectedClipId: clip.id,
+      selectedClipIds: [clip.id],
       dirty: true,
     })
+  },
+
+  createClipAtPlayhead: () => {
+    const s = get()
+    if (!s.videoUrl) {
+      get().pushToast("info", "Import a video first.")
+      return
+    }
+    const t = media.videoEl?.currentTime ?? 0
+    const duration = Math.max(s.videoDuration, t + 0.05)
+    // Manual 2s clip at the playhead — shrink it to fit the free gap on the active track.
+    let end = Math.min(t + 2, duration)
+    const nextStart = s.project.clips
+      .filter((c) => (c.track ?? 0) === s.activeTrack && c.startTime >= t - 0.001)
+      .sort((a, b) => a.startTime - b.startTime)[0]?.startTime
+    if (nextStart !== undefined) end = Math.min(end, nextStart)
+    if (end - t < 0.05) {
+      get().pushToast("info", `Track ${s.activeTrack + 1} is occupied at the playhead — switch tracks or move along.`)
+      return
+    }
+    get().createClip(t, end)
+  },
+
+  setActiveTrack: (n) => {
+    const lane = Math.max(0, Math.min(Math.round(n), MAX_TRACKS - 1))
+    if (lane !== get().activeTrack) set({ activeTrack: lane })
+  },
+
+  moveClipsToTrack: (ids, track) => {
+    const s = get()
+    const lane = Math.max(0, Math.min(Math.round(track), MAX_TRACKS - 1))
+    const targets = s.project.clips.filter((c) => ids.includes(c.id))
+    if (targets.length === 0) return
+    pushHistory(null)
+    let moved = 0
+    let skipped = 0
+    // Validate against the final layout: move one by one onto a working copy.
+    let working = [...s.project.clips]
+    for (const clip of [...targets].sort((a, b) => a.startTime - b.startTime)) {
+      if ((clip.track ?? 0) === lane) continue
+      const range = clampClipRange(working, clip.id, clip.startTime, clip.endTime, lane)
+      if (!range || range.start !== clip.startTime || range.end !== clip.endTime) {
+        skipped++
+        continue
+      }
+      working = working.map((c) => (c.id === clip.id ? { ...c, track: lane } : c))
+      moved++
+    }
+    set({
+      project: { ...s.project, clips: working },
+      activeTrack: lane,
+      dirty: true,
+    })
+    if (moved > 0) {
+      get().pushToast("info", `Moved ${moved} clip${moved === 1 ? "" : "s"} to track ${lane + 1}${skipped > 0 ? ` — ${skipped} blocked` : ""}.`)
+    } else {
+      get().pushToast("info", `Track ${lane + 1} is occupied there — nothing moved.`)
+    }
   },
 
   updateClip: (id, patch) => {
@@ -590,23 +842,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
   },
 
   deleteClip: (id) => {
-    const s = get()
-    const clip = s.project.clips.find((c) => c.id === id)
-    if (clip?.takePath) {
-      try {
-        URL.revokeObjectURL(clip.takePath)
-      } catch {}
-    }
-    pushHistory(null)
-    void idbDeleteTake(id).catch(() => {})
-    const nextBuffers = { ...s.takeBuffers }
-    delete nextBuffers[id]
-    set({
-      project: { ...s.project, clips: s.project.clips.filter((c) => c.id !== id) },
-      selectedClipId: s.selectedClipId === id ? null : s.selectedClipId,
-      takeBuffers: nextBuffers,
-      dirty: true,
-    })
+    get().deleteClips([id])
   },
 
   nudgeTake: (direction) => {
@@ -698,6 +934,26 @@ export const useStore = create<EzdubState>()((set, get) => ({
     )
   },
 
+  setVoiceGain: (v) => {
+    const gain = clampMixGain(v)
+    set({ voiceGain: gain })
+    saveSettings({ voiceGain: gain })
+    restartAudioIfPlaying()
+  },
+
+  setMusicGain: (v) => {
+    const gain = clampMixGain(v)
+    set({ musicGain: gain })
+    saveSettings({ musicGain: gain })
+    restartAudioIfPlaying()
+  },
+
+  resetMixGains: () => {
+    set({ voiceGain: DEFAULT_VOICE_GAIN, musicGain: DEFAULT_MUSIC_GAIN })
+    saveSettings({ voiceGain: DEFAULT_VOICE_GAIN, musicGain: DEFAULT_MUSIC_GAIN })
+    restartAudioIfPlaying()
+  },
+
   setZoom: (z) => set({ zoom: z }),
 
   setSnap: (sn) => set({ snap: sn }),
@@ -777,6 +1033,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
       past: s.past.slice(0, -1),
       future: [snapshotOf(s.project), ...s.future].slice(0, HISTORY_LIMIT),
       selectedClipId: prev.clips.some((c) => c.id === s.selectedClipId) ? s.selectedClipId : null,
+      selectedClipIds: s.selectedClipIds.filter((id) => prev.clips.some((c) => c.id === id)),
       dirty: true,
     })
     reconcileTakePersistence(get())
@@ -792,6 +1049,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
       past: [...s.past, snapshotOf(s.project)].slice(-HISTORY_LIMIT),
       future: s.future.slice(1),
       selectedClipId: next.clips.some((c) => c.id === s.selectedClipId) ? s.selectedClipId : null,
+      selectedClipIds: s.selectedClipIds.filter((id) => next.clips.some((c) => c.id === id)),
       dirty: true,
     })
     reconcileTakePersistence(get())
@@ -820,6 +1078,183 @@ export const useStore = create<EzdubState>()((set, get) => ({
 
   setDetectOpen: (open) => set({ detectOpen: open }),
 
+  setTranscribeOpen: (open) => {
+    set({ transcribeOpen: open })
+    if (open) void get().fetchTranscribeCaps()
+  },
+
+  fetchTranscribeCaps: async () => {
+    try {
+      const { fetchTranscribeCapabilities } = await import("@/utils/hostTranscribe")
+      const caps = await fetchTranscribeCapabilities()
+      set({ transcribeCaps: caps })
+    } catch {
+      set({ transcribeCaps: null })
+    }
+  },
+
+  startTranscription: async (options) => {
+    const s = get()
+    if (s.transcribeBusy) return
+    if (!s.vocalsBuffer) {
+      get().pushToast("info", "Import a video first — subtitles need the vocals track.")
+      return
+    }
+    const ctrl = new AbortController()
+    transcribeAbort = ctrl
+    set({
+      transcribeBusy: true,
+      transcribeProgress: 0,
+      transcribeStage: "Uploading vocals",
+      transcribeResult: null,
+      transcribeError: null,
+    })
+    try {
+      const wav = encodeWav(s.vocalsBuffer)
+      const { runHostTranscription } = await import("@/utils/hostTranscribe")
+      const result = await runHostTranscription(
+        wav,
+        options,
+        (p, stage) => {
+          if (get().transcribeBusy) set({ transcribeProgress: p, transcribeStage: stage })
+        },
+        ctrl.signal
+      )
+      set({
+        transcribeBusy: false,
+        transcribeProgress: 1,
+        transcribeStage: "Done",
+        transcribeResult: result,
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (ctrl.signal.aborted || /cancelled/i.test(message)) {
+        set({ transcribeBusy: false, transcribeProgress: null, transcribeStage: null })
+      } else {
+        set({ transcribeBusy: false, transcribeError: message.slice(0, 300) })
+        get().pushToast("error", message.slice(0, 300))
+      }
+    } finally {
+      if (transcribeAbort === ctrl) transcribeAbort = null
+    }
+  },
+
+  cancelTranscription: () => {
+    transcribeAbort?.abort()
+    transcribeAbort = null
+  },
+
+  clearTranscribeResult: () =>
+    set({ transcribeResult: null, transcribeError: null, transcribeProgress: null, transcribeStage: null }),
+
+  applyTranscription: ({ mode, speakerCharacter, speakerNames }) => {
+    const s = get()
+    const result = s.transcribeResult
+    if (!result || result.segments.length === 0) return
+    pushHistory(null)
+    if (mode === "fill") {
+      let filled = 0
+      let skipped = 0
+      const clips = s.project.clips.map((clip) => {
+        if (clip.script.trim()) {
+          return clip
+        }
+        let best: { overlap: number; text: string } | null = null
+        for (const seg of result.segments) {
+          const overlap = Math.min(clip.endTime, seg.end) - Math.max(clip.startTime, seg.start)
+          if (overlap > 0.05 && (!best || overlap > best.overlap)) {
+            best = { overlap, text: seg.text }
+          }
+        }
+        if (best) {
+          filled++
+          return { ...clip, script: best.text.slice(0, 2000) }
+        }
+        skipped++
+        return clip
+      })
+      set({
+        project: { ...s.project, clips },
+        transcribeOpen: false,
+        dirty: true,
+      })
+      get().pushToast(
+        "info",
+        filled > 0
+          ? `Subtitles filled into ${filled} clip${filled === 1 ? "" : "s"}${skipped > 0 ? ` — ${skipped} without overlap or already scripted` : ""}.`
+          : "No clip overlaps the subtitles — nothing filled."
+      )
+      return
+    }
+    // mode === "create": new/existing characters + clips carrying the recognized text
+    const speakers = Array.from(new Set(result.segments.map((g) => g.speaker))).sort()
+    let characters = [...s.project.characters]
+    const speakerToChar = new Map<string, string>()
+    for (const [i, sp] of speakers.entries()) {
+      const mapped = speakerCharacter[sp]
+      if (mapped && mapped !== "__new__" && characters.some((c) => c.id === mapped)) {
+        speakerToChar.set(sp, mapped)
+        continue
+      }
+      const name = (speakerNames[sp] ?? "").trim() || `Speaker ${i + 1}`
+      const color = CHARACTER_COLORS[(characters.length + i) % CHARACTER_COLORS.length]
+      const id = uid()
+      characters.push({ id, name, color })
+      speakerToChar.set(sp, id)
+    }
+    let clips = [...s.project.clips]
+    let n = clips.length
+    let created = 0
+    let skipped = 0
+    let firstCreated: string | null = null
+    for (const seg of [...result.segments].sort((a, b) => a.start - b.start)) {
+      const lane = firstFreeTrack(clips, null, seg.start, seg.end)
+      if (lane === null) {
+        skipped++
+        continue
+      }
+      const range = clampClipRange(clips, null, seg.start, seg.end, lane)
+      if (!range) {
+        skipped++
+        continue
+      }
+      n += 1
+      const clip: Clip = {
+        id: uid(),
+        label: `Clip ${String(n).padStart(2, "0")}`,
+        characterId: speakerToChar.get(seg.speaker) ?? null,
+        track: lane,
+        startTime: range.start,
+        endTime: range.end,
+        takePath: null,
+        takeOffset: 0,
+        takeSpeed: 1,
+        takeNormalized: false,
+        status: "empty",
+        script: seg.text.slice(0, 2000),
+        note: "",
+        takeTrimStart: 0,
+        takeTrimEnd: null,
+      }
+      clips = [...clips, clip]
+      created++
+      if (!firstCreated) firstCreated = clip.id
+    }
+    set({
+      project: { ...s.project, characters, clips },
+      selectedClipId: firstCreated ?? s.selectedClipId,
+      selectedClipIds: firstCreated ? [firstCreated] : s.selectedClipIds,
+      transcribeOpen: false,
+      dirty: true,
+    })
+    get().pushToast(
+      "info",
+      created > 0
+          ? `Created ${created} subtitled clip${created === 1 ? "" : "s"} for ${speakers.length} voice${speakers.length === 1 ? "" : "s"} (overlaps went to free tracks)${skipped > 0 ? ` — ${skipped} skipped (all ${MAX_TRACKS} tracks busy)` : ""}.`
+        : "No new clips — every subtitle overlaps an existing clip."
+    )
+  },
+
   createDetectedClips: (segments, assignTo) => {
     const s = get()
     if (segments.length === 0) {
@@ -832,7 +1267,12 @@ export const useStore = create<EzdubState>()((set, get) => ({
     let skipped = 0
     let firstCreated: string | null = null
     for (const seg of [...segments].sort((a, b) => a.start - b.start)) {
-      const range = clampClipRange(clips, null, seg.start, seg.end)
+      const lane = firstFreeTrack(clips, null, seg.start, seg.end)
+      if (lane === null) {
+        skipped++
+        continue
+      }
+      const range = clampClipRange(clips, null, seg.start, seg.end, lane)
       if (!range) {
         skipped++
         continue
@@ -843,6 +1283,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
         label: `Clip ${String(n).padStart(2, "0")}`,
 
         characterId: assignTo,
+        track: lane,
         startTime: range.start,
         endTime: range.end,
         takePath: null,
@@ -862,6 +1303,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
     set({
       project: { ...s.project, clips },
       selectedClipId: firstCreated ?? s.selectedClipId,
+      selectedClipIds: firstCreated ? [firstCreated] : s.selectedClipIds,
       detectOpen: false,
       dirty: true,
     })
@@ -869,7 +1311,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
       get().pushToast(
         "info",
         skipped > 0
-          ? `Created ${created} clip${created === 1 ? "" : "s"} — ${skipped} skipped (overlap with existing clips).`
+          ? `Created ${created} clip${created === 1 ? "" : "s"} (overlaps went to free tracks) — ${skipped} skipped (all ${MAX_TRACKS} tracks busy).`
           : `Created ${created} clip${created === 1 ? "" : "s"}.`
       )
     } else {
@@ -973,6 +1415,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
           accompPath: "separated/no_vocals.wav",
         },
         selectedClipId: null,
+        selectedClipIds: [],
         characterFilter: "all",
         zoom: 1,
         monitorMode: "dub",
@@ -1049,6 +1492,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
             ...c,
             script: c.script ?? "",
             note: c.note ?? "",
+            track: c.track ?? 0,
             takeTrimStart: c.takeTrimStart ?? 0,
             takeTrimEnd: c.takeTrimEnd ?? null,
             takePath: null,
@@ -1061,6 +1505,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
         accompBuffer: null,
         takeBuffers: {},
         selectedClipId: null,
+        selectedClipIds: [],
         characterFilter: "all",
         zoom: 1,
         playing: false,
@@ -1150,6 +1595,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
                   ...c,
                   script: c.script ?? "",
                   note: c.note ?? "",
+                  track: c.track ?? 0,
                   takeTrimStart: c.takeTrimStart ?? 0,
                   takeTrimEnd: c.takeTrimEnd ?? null,
                   takePath: takeUrls[c.id],
@@ -1159,6 +1605,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
                   ...c,
                   script: c.script ?? "",
                   note: c.note ?? "",
+                  track: c.track ?? 0,
                   takeTrimStart: c.takeTrimStart ?? 0,
                   takeTrimEnd: c.takeTrimEnd ?? null,
                   takePath: null,
@@ -1174,6 +1621,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
         accompBuffer: accomp,
         takeBuffers,
         selectedClipId: null,
+        selectedClipIds: [],
         characterFilter: "all",
         zoom: 1,
         monitorMode: "dub",
@@ -1223,6 +1671,20 @@ export const useStore = create<EzdubState>()((set, get) => ({
     if (s.recording || !s.selectedClipId || s.importing || !s.videoUrl) return
     const clip = s.project.clips.find((c) => c.id === s.selectedClipId)
     if (!clip) return
+
+    // Ask for the microphone HERE, on the click — not after the pre-roll,
+    // so the browser prompt appears instantly and capture starts on time.
+    try {
+      await takeRecorder.ensureAccess()
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : ""
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        get().pushToast("error", "Microphone access denied. Check system permissions.")
+      } else {
+        get().pushToast("error", "No microphone found. Connect an input device.")
+      }
+      return
+    }
 
     if (s.solo) get().stopSolo()
 
@@ -1289,6 +1751,12 @@ export const useStore = create<EzdubState>()((set, get) => ({
     if (stored.separationDevice === "cpu" || stored.separationDevice === "gpu") {
       set({ separationDevice: stored.separationDevice })
     }
+    if (typeof stored.voiceGain === "number") {
+      set({ voiceGain: clampMixGain(stored.voiceGain) })
+    }
+    if (typeof stored.musicGain === "number") {
+      set({ musicGain: clampMixGain(stored.musicGain) })
+    }
   },
 
   cancelPreroll: () => {
@@ -1300,6 +1768,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
       playing: false,
     })
     stopAudio()
+    takeRecorder.release()
   },
 
   beginTakeCapture: async () => {
@@ -1401,6 +1870,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
     set({
       project: { ...s.project, clips: reordered },
       selectedClipId: first.id,
+      selectedClipIds: [first.id],
       dirty: true,
     })
   },
@@ -1410,11 +1880,12 @@ export const useStore = create<EzdubState>()((set, get) => ({
     const clip = s.project.clips.find((c) => c.id === id)
     if (!clip) return
 
+    const lane = clip.track ?? 0
     const next = [...s.project.clips]
-      .filter((c) => c.id !== id && c.startTime >= clip.endTime - 0.001)
+      .filter((c) => c.id !== id && (c.track ?? 0) === lane && c.startTime >= clip.endTime - 0.001)
       .sort((a, b) => a.startTime - b.startTime)[0]
     if (!next) {
-      get().pushToast("info", "No clip after this one to merge with.")
+      get().pushToast("info", "No clip after this one on the same track to merge with.")
       return
     }
     if ((clip.characterId ?? null) !== (next.characterId ?? null)) {
@@ -1445,6 +1916,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
     set({
       project: { ...s.project, clips: mergedClips },
       selectedClipId: merged.id,
+      selectedClipIds: [merged.id],
       dirty: true,
     })
     get().pushToast("info", `Merged ${clip.label} + ${next.label}.`)
@@ -1778,6 +2250,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
                   ...c,
                   script: c.script ?? "",
                   note: c.note ?? "",
+                  track: c.track ?? 0,
                   takeTrimStart: c.takeTrimStart ?? 0,
                   takeTrimEnd: c.takeTrimEnd ?? null,
                   takePath: takeUrls[c.id],
@@ -1787,6 +2260,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
                   ...c,
                   script: c.script ?? "",
                   note: c.note ?? "",
+                  track: c.track ?? 0,
                   takeTrimStart: c.takeTrimStart ?? 0,
                   takeTrimEnd: c.takeTrimEnd ?? null,
                   takePath: null,
@@ -1802,6 +2276,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
         accompBuffer: accomp,
         takeBuffers,
         selectedClipId: null,
+        selectedClipIds: [],
         characterFilter: "all",
         zoom: 1,
         monitorMode: "dub",
@@ -1996,6 +2471,7 @@ export const useStore = create<EzdubState>()((set, get) => ({
           accompPath: "separated/no_vocals.wav",
         },
         selectedClipId: null,
+        selectedClipIds: [],
         characterFilter: "all",
         zoom: 1,
         monitorMode: "dub",
@@ -2068,11 +2544,14 @@ export const useStore = create<EzdubState>()((set, get) => ({
           keepOriginalVocals,
           originalBuffer: s.originalBuffer,
           vocalsBuffer: s.vocalsBuffer,
+          voiceGain: s.voiceGain,
         })
         const blob = await exportHostMp4({
           projectId: get().activeProjectId,
           filename,
           newVoice,
+          voiceWeight: s.voiceGain,
+          musicWeight: s.musicGain,
         })
         downloadBlob(blob, filename)
       } else {
@@ -2082,6 +2561,8 @@ export const useStore = create<EzdubState>()((set, get) => ({
           clips: s.project.clips,
           takeBuffers: s.takeBuffers,
           duration: s.videoDuration,
+          voiceGain: s.voiceGain,
+          musicGain: s.musicGain,
           filename,
           keepOriginalVocals,
           originalBuffer: s.originalBuffer,
@@ -2106,6 +2587,8 @@ export const useStore = create<EzdubState>()((set, get) => ({
             clips: s.project.clips,
             takeBuffers: s.takeBuffers,
             duration: s.videoDuration,
+            voiceGain: s.voiceGain,
+            musicGain: s.musicGain,
             filename: filename.replace(/\.mp4$/i, "") + ".wav",
             keepOriginalVocals,
             originalBuffer: s.originalBuffer,

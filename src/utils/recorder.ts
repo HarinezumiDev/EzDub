@@ -24,7 +24,21 @@ export class TakeRecorder {
     return this.active
   }
 
-  async start(onLevel: (level: number) => void): Promise<void> {
+  private liveStream(): MediaStream | null {
+    const s = this.stream
+    if (!s) return null
+    const tracks = s.getAudioTracks()
+    if (tracks.length === 0 || tracks.some((t) => t.readyState !== "live")) return null
+    return s
+  }
+
+  /**
+   * Ask for microphone access right away (call from the Record click handler,
+   * before the pre-roll starts). The granted stream is cached and reused by
+   * start(), so capture begins instantly when the countdown ends.
+   */
+  async ensureAccess(): Promise<void> {
+    if (this.liveStream()) return
     // Disable browser audio processing — for dubbing the mic must capture raw voice
     // while the backing track plays through speakers. AEC/NS/AGC would try to cancel
     // the speaker leakage and cause ducking + “under water” artefacts.
@@ -37,6 +51,22 @@ export class TakeRecorder {
         sampleRate: 48000,
       } as MediaTrackConstraints,
     })
+  }
+
+  /** Drop a warmed-up (not recording) stream, e.g. when the pre-roll is cancelled. */
+  release(): void {
+    if (this.active) return
+    this.stream?.getTracks().forEach((t) => t.stop())
+    this.stream = null
+  }
+
+  async start(onLevel: (level: number) => void): Promise<void> {
+    let stream = this.liveStream()
+    if (!stream) {
+      await this.ensureAccess()
+      stream = this.liveStream()
+    }
+    if (!stream) throw new DOMException("No microphone stream", "NotFoundError")
     const mimeType = pickMimeType()
     // Use higher bitrate for Opus so voice is not “under water”.
     const recorderOpts: MediaRecorderOptions = {}
@@ -45,7 +75,7 @@ export class TakeRecorder {
     try {
       if (MediaRecorder.isTypeSupported(mimeType ?? "audio/webm")) recorderOpts.audioBitsPerSecond = 128000
     } catch {}
-    this.recorder = new MediaRecorder(this.stream, recorderOpts)
+    this.recorder = new MediaRecorder(stream, recorderOpts)
     this.chunks = []
     this.recorder.ondataavailable = (e) => {
       if (e.data.size > 0) this.chunks.push(e.data)
@@ -62,7 +92,7 @@ export class TakeRecorder {
       this.ctx = new AudioContext({ sampleRate: 48000 } as AudioContextOptions)
       this.ownsCtx = true
     }
-    const src = this.ctx.createMediaStreamSource(this.stream)
+    const src = this.ctx.createMediaStreamSource(stream)
     this.mediaSource = src
     this.analyser = this.ctx.createAnalyser()
     this.analyser.fftSize = 1024

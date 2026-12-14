@@ -42,6 +42,26 @@ function runFfmpeg(args: string[]): Promise<{ code: number; stderr: string }> {
   })
 }
 
+function runFfprobe(args: string[]): Promise<{ code: number; stdout: string }> {
+  return new Promise((resolve) => {
+    const proc = spawn("ffprobe", args, { windowsHide: true })
+    let stdout = ""
+    proc.stdout.on("data", (d) => {
+      stdout += String(d)
+      if (stdout.length > 16_000) stdout = stdout.slice(-8000)
+    })
+    const killer = setTimeout(() => proc.kill("SIGKILL"), 60_000)
+    proc.on("error", () => {
+      clearTimeout(killer)
+      resolve({ code: -1, stdout: "" })
+    })
+    proc.on("close", (code) => {
+      clearTimeout(killer)
+      resolve({ code: code ?? -1, stdout })
+    })
+  })
+}
+
 export async function POST(req: Request) {
   const detected = await detectFfmpeg()
   if (!detected.available) {
@@ -60,6 +80,20 @@ export async function POST(req: Request) {
     }
     const projectId = String(form.get("projectId") ?? "")
     const outName = String(form.get("filename") ?? "ezdub_dubbed.mp4").replace(/[^\w.\- ]+/g, "_") || "ezdub_dubbed.mp4"
+    const numField = (key: string, fallback: number): number => {
+      const raw = form.get(key)
+      const v = raw === null ? NaN : Number(String(raw))
+      return Number.isFinite(v) ? Math.min(8, Math.max(0, v)) : fallback
+    }
+    // amix weights: [accompaniment(music), new voice]
+    const musicWeight = numField("musicWeight", 1)
+    const voiceWeight = numField("voiceWeight", 1)
+    if (musicWeight <= 0 && voiceWeight <= 0) {
+      return NextResponse.json(
+        { error: "Both mix levels are at 0% — nothing to mix. Raise Voice or Music in the Export dialog." },
+        { status: 400 },
+      )
+    }
 
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "ezdub-export-"))
 
@@ -105,8 +139,10 @@ export async function POST(req: Request) {
       "-i", videoPath,
       "-i", accompPath,
       "-i", newVoicePath,
-      "-filter_complex", "[1:a][2:a]amix=inputs=2:weights=1 1:normalize=0[aout]",
-      "-map", "0:v",
+      "-filter_complex", `[1:a][2:a]amix=inputs=2:weights=${musicWeight} ${voiceWeight}:normalize=0[aout]`,
+      // First video stream only: uploads may carry attached pictures (png cover art)
+      // which -map 0:v would copy into the output as a bogus video stream.
+      "-map", "0:v:0",
       "-map", "[aout]",
       "-c:v", "copy",
       "-c:a", "aac",
@@ -122,6 +158,26 @@ export async function POST(req: Request) {
         { error: `FFmpeg export failed (exit ${result.code}). ${tail}` },
         { status: 500 },
       )
+    }
+
+    // Verify the deliverable: must contain a video and an audio stream,
+    // otherwise we'd hand the user a silent (or picture-less) file.
+    const probe = await runFfprobe([
+      "-v", "error",
+      "-show_entries", "stream=codec_type",
+      "-of", "csv=p=0",
+      outPath,
+    ])
+    // A missing ffprobe binary must not break exports — verify only when it runs.
+    if (probe.code === 0) {
+      const types = probe.stdout.split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean)
+      if (!types.includes("video") || !types.includes("audio")) {
+        await fs.rm(outPath, { force: true }).catch(() => {})
+        return NextResponse.json(
+          { error: `Export verification failed — output has streams [${types.join(", ") || "none"}]. Please retry the export.` },
+          { status: 500 },
+        )
+      }
     }
 
     const stat = await fs.stat(outPath)

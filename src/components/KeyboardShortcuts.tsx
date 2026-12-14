@@ -26,6 +26,14 @@ export default function KeyboardShortcuts() {
         openInputRef.current?.click()
         return
       }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "a") {
+        if (!typing && s.project.clips.length > 0) {
+          e.preventDefault()
+          s.selectAllClips()
+          return
+        }
+        return
+      }
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "z") {
         e.preventDefault()
@@ -57,6 +65,14 @@ export default function KeyboardShortcuts() {
         return
       }
       if (typing || e.ctrlKey || e.metaKey || e.altKey) return
+
+      if (e.key === "Delete" || e.key === "Backspace") {
+        if (s.selectedClipIds.length > 0) {
+          e.preventDefault()
+          s.deleteSelectedClips()
+        }
+        return
+      }
 
       switch (e.key) {
         case " ":
@@ -94,6 +110,11 @@ export default function KeyboardShortcuts() {
         case "m":
         case "M":
           if (s.selectedClipId) s.mergeClipWithNext(s.selectedClipId)
+          break
+
+        case "k":
+        case "K":
+          if (s.videoUrl) s.createClipAtPlayhead()
           break
 
         case "e":
@@ -149,6 +170,7 @@ export default function KeyboardShortcuts() {
           if (s.prerollActive) s.cancelPreroll()
           else if (s.solo) s.stopSolo()
           else if (s.helpOpen) s.setHelpOpen(false)
+          else if (s.transcribeOpen && !s.transcribeBusy) s.setTranscribeOpen(false)
           else if (s.detectOpen) s.setDetectOpen(false)
           else if (s.statsOpen) s.setStatsOpen(false)
           else if (s.scriptDialogOpen) s.setScriptDialogOpen(false)

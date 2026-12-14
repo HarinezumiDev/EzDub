@@ -17,7 +17,11 @@ export function CharacterList() {
   const characterFilter = useStore((s) => s.characterFilter)
   const setCharacterFilter = useStore((s) => s.setCharacterFilter)
   const addCharacter = useStore((s) => s.addCharacter)
+  const deleteCharacter = useStore((s) => s.deleteCharacter)
+  const deleteAllCharacters = useStore((s) => s.deleteAllCharacters)
   const assignCharacter = useStore((s) => s.assignCharacter)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false)
 
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState("")
@@ -84,14 +88,47 @@ export function CharacterList() {
   }
 
   const rowClass = (active: boolean) =>
-    `h-8 px-2 rounded-md flex items-center gap-2 cursor-pointer transition-colors duration-100 hover:bg-[var(--bg-hover)]${
+    `group h-8 px-2 rounded-md flex items-center gap-2 cursor-pointer transition-colors duration-100 hover:bg-[var(--bg-hover)]${
       active ? " bg-[var(--bg-elevated)]" : ""
     }`
 
   return (
     <section className="flex-[0.4] min-h-0 flex flex-col border-b border-[var(--border)]">
-      <h2 className="px-4 pt-3 pb-2 text-[11px] uppercase tracking-[0.08em] text-[var(--text-secondary)]">
-        CHARACTERS
+      <h2 className="px-4 pt-3 pb-2 flex items-center gap-2 text-[11px] uppercase tracking-[0.08em] text-[var(--text-secondary)]">
+        <span className="shrink-0">CHARACTERS{characters.length > 0 ? ` (${characters.length})` : ""}</span>
+        <span className="flex-1" />
+        {characters.length > 0 && !confirmDeleteAll && (
+          <button
+            type="button"
+            className="normal-case tracking-normal text-[11px] text-[var(--text-secondary)] hover:text-[var(--destructive)]"
+            title="Delete all characters — their clips become unassigned"
+            onClick={() => setConfirmDeleteAll(true)}
+          >
+            Delete all
+          </button>
+        )}
+        {confirmDeleteAll && (
+          <span className="flex items-center gap-1 normal-case tracking-normal text-[11px]">
+            <span className="text-[var(--text-primary)]">All?</span>
+            <button
+              type="button"
+              className="px-1.5 py-0.5 rounded bg-[var(--destructive)] text-white"
+              onClick={() => {
+                deleteAllCharacters()
+                setConfirmDeleteAll(false)
+              }}
+            >
+              Yes
+            </button>
+            <button
+              type="button"
+              className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[var(--text-primary)]"
+              onClick={() => setConfirmDeleteAll(false)}
+            >
+              No
+            </button>
+          </span>
+        )}
       </h2>
 
       <div className="flex-1 min-h-0 overflow-y-auto scroll-thin px-2 pb-2 flex flex-col gap-0.5">
@@ -128,6 +165,41 @@ export function CharacterList() {
               <span className="ml-auto shrink-0 text-[11px] text-[var(--text-secondary)]">
                 {count} {count === 1 ? "clip" : "clips"}
               </span>
+              {confirmDeleteId === character.id ? (
+                <span className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="px-1.5 py-0.5 rounded text-[11px] bg-[var(--destructive)] text-white"
+                    title={`Delete “${character.name}” — clips become unassigned`}
+                    onClick={() => {
+                      deleteCharacter(character.id)
+                      setConfirmDeleteId(null)
+                    }}
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    className="px-1.5 py-0.5 rounded text-[11px] bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                    onClick={() => setConfirmDeleteId(null)}
+                  >
+                    No
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="shrink-0 w-5 h-5 flex items-center justify-center rounded text-[13px] text-[var(--text-disabled)] hover:text-[var(--destructive)] hover:bg-[var(--bg-hover)]"
+                  aria-label={`Delete ${character.name}`}
+                  title={`Delete “${character.name}” — clips become unassigned`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setConfirmDeleteId(character.id)
+                  }}
+                >
+                  ×
+                </button>
+              )}
             </div>
           )
         })}

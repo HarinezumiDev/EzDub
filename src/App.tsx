@@ -15,6 +15,7 @@ import DropOverlay from "@/components/DropOverlay"
 import RestorePrompt from "@/components/RestorePrompt"
 import HelpOverlay from "@/components/HelpOverlay"
 import DetectClipsModal from "@/components/DetectClipsModal"
+import TranscribeModal from "@/components/TranscribeModal"
 import PrerollOverlay from "@/components/PrerollOverlay"
 import ProjectStats from "@/components/ProjectStats"
 import TrimDialog from "@/components/TrimDialog"
@@ -136,6 +137,7 @@ export default function App() {
       <Toasts />
       <ExportModal />
       <DetectClipsModal />
+      <TranscribeModal />
       <HelpOverlay />
       <ProjectStats />
       <TrimDialog />
