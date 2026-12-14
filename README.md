@@ -6,7 +6,7 @@ _Software for making fun dubs_
 ## Installation
 1. **Download the repo and enter project directory:**
 ```bash
-git clone https://HarinezumiDev/EzDub && cd EzDub/
+git clone https://github.com/HarinezumiDev/EzDub && cd EzDub/
 ```
 2. **Build the project:**
 ```bash
@@ -71,4 +71,4 @@ WAV mixdown and MP4 (as amix weights). Levels persist across sessions.
 I made this software by testing GLM-5.3. After few prompts I downloaded the project and continued working on it by myself. I only fixed few thing and added few QoL features. EzDub became pretty comfortable tool for fun-dubbing different scenes so I decided to publish it here. Feel free to use it.
 
 ## LICENSE
-Project is published under GPL License (check LICENSE.txt)
+Project is published under GPL (check LICENSE.txt)
